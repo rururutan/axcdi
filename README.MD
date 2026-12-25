@@ -9,6 +9,10 @@ CD-DA tracks are listed as `TrackNN.wav` and exported as 44.1 kHz,
 Multi-track discs and GD-ROMs also list data tracks as `TrackNN.bin`
 and group their filesystem entries under `TrackNN\`.
 
+ISO9660 associated files, such as Macintosh resource forks, are listed and
+extracted with an `.associated` suffix. For example, `ACCESS.HLP.associated`
+can be extracted alongside `ACCESS.HLP` without a filename collision.
+
 ## Build
 
 Use the MSYS2 UCRT64 GCC toolchain with GLib, gettext, pkgconf, CMake and Ninja.
