@@ -15,13 +15,12 @@ can be extracted alongside `ACCESS.HLP` without a filename collision.
 
 ## Build
 
-Use the MSYS2 UCRT64 GCC toolchain with GLib, gettext, pkgconf, CMake and Ninja.
-Initialize the pinned submodules and build from the repository root:
+Open the **MSYS2 UCRT64** shell with GCC, GLib, gettext, pkgconf, CMake and Ninja
+installed for UCRT64. From the repository root, initialize the pinned
+submodules and build:
 
-```powershell
+```sh
 git submodule update --init --recursive
-# Adjust this path for your MSYS2 installation.
-$env:PATH = 'C:\opt\msys64\ucrt64\bin;' + $env:PATH
 cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
@@ -32,13 +31,6 @@ from `third_party/libchdr`.
 The build produces `build/axcdi.sph`. The libmirage core, its parsers,
 libchdr, GLib and the related runtime libraries are statically linked. Deploy the SPH
 alone. Use a fresh build directory when upgrading a previous dynamic build.
-To test with runsph, provide the path to your own disc image:
-
-```powershell
-runsph.exe .\build\axcdi.sph 'C:\images\disc.cue'
-runsph.exe .\build\axcdi.sph 'C:\images\disc.cue' -e output Track02.wav
-runsph.exe -t .\build\axcdi.sph 'C:\images\disc.cue'
-```
 
 Open descriptor-backed images through the CCD, CUE, GDI or MDS file and keep
 the companion files together. An MDF path also works with a same-name MDS.
