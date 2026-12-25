@@ -86,6 +86,7 @@ struct Archive::Impl {
         bool audio;
         int payload;
         std::wstring label;
+        int lba;
     };
     std::vector<Track> tracks;
     std::vector<Entry> files;
@@ -116,7 +117,9 @@ struct Archive::Impl {
             const int payload = fragment ? mirage_fragment_main_data_get_size(fragment.get()) : 0;
             const int number = mirage_track_layout_get_track_number(track.get());
             auto label = (number < 10 ? L"Track0" : L"Track") + std::to_wstring(number);
-            tracks.push_back({std::move(track), first, length-first, 0, audio, payload, std::move(label)});
+            const int lba = gdi ? GPOINTER_TO_INT(g_object_get_data(G_OBJECT(track.get()), "axcdi-gdi-lba")) :
+                mirage_track_layout_get_start_sector(track.get()) + first;
+            tracks.push_back({std::move(track), first, length-first, 0, audio, payload, std::move(label), lba});
         }
         const bool exposeTracks = tracks.size() > 1 || g_object_get_data(G_OBJECT(disc.get()), "axcdi-gdrom");
         for (int i = 0; i < int(tracks.size()); ++i) {
@@ -132,12 +135,24 @@ struct Archive::Impl {
         if (files.empty()) throw std::runtime_error("No supported files or CD-DA tracks");
     }
 
+    Object<MirageSector> frameAt(int index, std::uint32_t sector, bool includePregap = false) {
+        const auto& origin = tracks.at(index);
+        const auto relative = std::int64_t(sector) - origin.base;
+        if (relative >= 0 && relative < origin.length)
+            return Object<MirageSector>(mirage_track_get_sector(origin.handle.get(),
+                origin.first + int(relative), FALSE, nullptr));
+        const auto lba = origin.lba + relative;
+        for (const auto& track : tracks) {
+            const auto offset = lba - track.lba;
+            if (offset >= (includePregap ? -track.first : 0) && offset < track.length)
+                return Object<MirageSector>(mirage_track_get_sector(track.handle.get(),
+                    track.first + int(offset), FALSE, nullptr));
+        }
+        throw std::runtime_error("Sector outside disc program area");
+    }
+
     std::array<guint8, blockSize> block(int index, std::uint32_t sector) {
-        const auto& track = tracks.at(index);
-        if (sector < track.base || sector-track.base >= std::uint32_t(track.length))
-            throw std::runtime_error("Sector outside track");
-        Object<MirageSector> frame(mirage_track_get_sector(track.handle.get(),
-            track.first + int(sector-track.base), FALSE, nullptr));
+        auto frame = frameAt(index, sector);
         const guint8* data = nullptr;
         gint bytes = 0;
         if (!frame || !mirage_sector_get_data(frame.get(), &data, &bytes, nullptr) || bytes != blockSize)
@@ -163,8 +178,11 @@ struct Archive::Impl {
                     throw std::runtime_error("Invalid ISO9660 directory record");
                 pos += size;
                 if (record[32] == 1 && record[33] <= 1) continue;
-                const auto name = nameOf(record+33, record[32], joliet);
+                auto name = nameOf(record+33, record[32], joliet);
                 if (name.empty()) continue;
+                // ISO associated files (e.g. Macintosh resource forks) can
+                // share an identifier with their corresponding data file.
+                if (record[25] & 4) name += L".associated";
                 const auto location = le32(record+2);
                 const auto bytes = le32(record+10);
                 if (record[25] & 2) {
@@ -177,7 +195,10 @@ struct Archive::Impl {
                     throw std::runtime_error("Unsupported ISO file extent layout");
                 const auto dataSector = std::uint64_t(location) + record[1];
                 if (dataSector > UINT32_MAX) throw std::runtime_error("Invalid ISO file extent");
-                pending.extents.push_back({std::uint32_t(dataSector), bytes});
+                const unsigned systemUse = 33u + record[32] + (record[32] % 2 == 0);
+                const auto* xa = record + std::min(systemUse, size);
+                const bool cdda = size >= systemUse+14 && xa[6] == 'X' && xa[7] == 'A' && (xa[4] & 0x40);
+                pending.extents.push_back({std::uint32_t(dataSector), bytes, cdda});
                 pending.size += bytes;
                 if (!(record[25] & 128)) {
                     files.push_back(std::move(pending));
@@ -249,9 +270,20 @@ bool Archive::extract(std::size_t index, Sink sink, void* context) {
         return true;
     }
     for (const auto& extent : entry.extents) {
-        for (std::uint64_t offset = 0; offset < extent.size; offset += blockSize) {
-            const auto lba = extent.sector + offset/blockSize;
+        const unsigned sectorSize = extent.cdda ? audioBlockSize : blockSize;
+        for (std::uint64_t offset = 0; offset < extent.size; offset += sectorSize) {
+            const auto lba = extent.sector + offset/sectorSize;
             if (lba > UINT32_MAX) throw std::runtime_error("Invalid file extent");
+            if (extent.cdda) {
+                auto frame = impl_->frameAt(entry.track, std::uint32_t(lba), true);
+                const guint8* pcm = nullptr;
+                gint size = 0;
+                if (!frame || mirage_sector_get_sector_type(frame.get()) != MIRAGE_SECTOR_AUDIO ||
+                    !mirage_sector_get_data(frame.get(), &pcm, &size, nullptr) || size != audioBlockSize)
+                    throw std::runtime_error("Cannot read XA CD-DA extent");
+                if (!sink(context, pcm, std::min<std::uint64_t>(sectorSize, extent.size-offset))) return false;
+                continue;
+            }
             const auto data = impl_->block(entry.track, std::uint32_t(lba));
             if (!sink(context, data.data(), std::min<std::uint64_t>(blockSize, extent.size-offset))) return false;
         }

@@ -7,7 +7,7 @@
 namespace axcdi {
 /** An ISO9660 file and the extents containing its data. */
 struct Entry {
-    struct Extent { std::uint32_t sector, size; };
+    struct Extent { std::uint32_t sector, size; bool cdda; };
     std::wstring path, filename;
     std::uint64_t size, timestamp;
     int track;
